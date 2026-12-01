@@ -22,9 +22,8 @@ const waitingProcessReconcileInterval = 10 * time.Second
 // Processes in ProcessManager will be started
 // or stopped simultaneously.
 type ProcessManager struct {
-	eventMu  sync.Mutex // event handling and retirement share the installed graph
-	apply    *event.Apply
-	starting sync.Map // initial startup and the event loop may start the same process
+	eventMu sync.Mutex // event handling and retirement share the installed graph
+	apply   *event.Apply
 
 	process        []process.Process
 	waitingProcess []process.Process
@@ -81,12 +80,6 @@ func (pm *ProcessManager) forEachProcess(fn func(process.Process)) {
 }
 
 func (pm *ProcessManager) startProcess(ctx context.Context, p process.Process) error {
-	done := make(chan struct{})
-	if _, starting := pm.starting.LoadOrStore(p, done); starting {
-		return nil
-	}
-	defer pm.starting.Delete(p)
-	defer close(done)
 	if err := startProcessWithRetry(ctx, p, processStartTimeout); err != nil {
 		glog.Errorf("Failed to start process: %s", err)
 		return err
@@ -103,12 +96,24 @@ func (pm *ProcessManager) startProcess(ctx context.Context, p process.Process) e
 	return nil
 }
 
-// StartProcesses initiates the event forwarding and starts processes with Immediate conditions.
+// StartProcesses asks the event loop to start processes with Immediate conditions.
 func (pm *ProcessManager) StartProcesses(ctx context.Context) error {
-	pm.processOnce.Do(func() { go pm.processEvents(ctx) }) // the loop outlives each apply
-	if pm.apply != nil {
-		ctx = pm.apply.Context
+	pm.processOnce.Do(func() { go pm.processEvents(ctx) })
+	result := make(chan error, 1)
+	select {
+	case pm.eventsIn <- event.Event{Data: event.StartProcessesRequest{Result: result}}:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (pm *ProcessManager) startImmediateProcesses(ctx context.Context) error {
 	immediate := process.Immediate{}
 	var startErrors []error
 	pm.forEachProcess(func(p process.Process) {
@@ -139,6 +144,14 @@ func (pm *ProcessManager) processEvents(ctx context.Context) {
 			if !ok {
 				glog.V(20).Info("ProcessManager: event forwarder stopped (inbound closed)")
 				return
+			}
+			if request, ok := ev.Data.(event.StartProcessesRequest); ok {
+				var err error = context.Canceled
+				pm.withApply(ctx, func(ctx context.Context) {
+					err = pm.startImmediateProcesses(ctx)
+				})
+				request.Result <- err
+				continue
 			}
 			pm.withApply(ctx, func(ctx context.Context) { pm.dispatchEvent(ctx, ev) })
 		case stats, ok := <-pm.statsIn:
@@ -379,14 +392,6 @@ func (pm *ProcessManager) handleProcessDown(ctx context.Context, ev event.Event)
 	default:
 	}
 	glog.Infof("restarting dead process %s", p.Name())
-	if done, starting := pm.starting.Load(p); starting {
-		// A child can die while its initial startup hook is still running.
-		select {
-		case <-done.(chan struct{}):
-		case <-ctx.Done():
-			return
-		}
-	}
 	if err := startProcessWithRetry(ctx, p, processRestartTimeout); err != nil {
 		glog.Errorf("failed to restart %s: %v", p.Name(), err)
 	}

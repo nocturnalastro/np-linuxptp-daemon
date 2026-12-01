@@ -142,6 +142,14 @@ const (
 	ClockStateHoldover float64 = 2
 )
 
+// StartProcessesRequest asks the process manager to start eligible processes.
+type StartProcessesRequest struct {
+	Result chan<- error
+}
+
+func (StartProcessesRequest) eventData()     {}
+func (StartProcessesRequest) String() string { return "start processes" }
+
 // EventData is the sealed interface for type-specific event payloads.
 //
 //nolint:revive // "Data" conflicts with stats.go Data struct

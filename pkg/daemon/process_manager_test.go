@@ -664,7 +664,7 @@ func TestStartProcesses_ContinuesAfterStartFailure(t *testing.T) {
 		second := &stubProcess{name: event.Ptp4lProcessName, cfgName: testPtp4l1Config, startErr: errors.New("second start failure")}
 		healthy := &stubProcess{name: event.Phc2SysProcessName}
 		delayed := &stubProcess{name: event.Ts2PhcProcessName, conds: map[process.Action]process.Condition{process.ActionStart: process.Never{}}}
-		pm := &ProcessManager{process: []process.Process{first, second, healthy, delayed}}
+		pm := &ProcessManager{eventsIn: make(chan event.Event), process: []process.Process{first, second, healthy, delayed}}
 
 		err := pm.StartProcesses(ctx)
 		require.ErrorContains(t, err, "second start failure")
